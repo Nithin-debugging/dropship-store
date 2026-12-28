@@ -67,3 +67,4 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,t
 @media(max-width:52rem){.hero,.product{grid-template-columns:minmax(0,1fr)}.hero>div:first-child{padding-bottom:0}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 .stack+form{margin-top:1.2rem}
+.preview{background:var(--yellow);padding:.5rem .8rem;border-radius:.4rem;margin:1rem 0 0}

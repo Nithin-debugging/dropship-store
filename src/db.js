@@ -34,7 +34,8 @@ export function openDb(path) {
       supplier_vid TEXT,
       cost INTEGER NOT NULL DEFAULT 0,
       price INTEGER NOT NULL,
-      active INTEGER NOT NULL DEFAULT 1
+      active INTEGER NOT NULL DEFAULT 1,
+      in_stock INTEGER NOT NULL DEFAULT 1
     );
     CREATE INDEX IF NOT EXISTS variants_product ON variants(product_id);
     CREATE TABLE IF NOT EXISTS orders (
@@ -83,6 +84,9 @@ export function openDb(path) {
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, expires INTEGER NOT NULL);
   `);
 
+  // Databases made before stock tracking lack this column.
+  if (!db.prepare('PRAGMA table_info(variants)').all().some((c) => c.name === 'in_stock')) db.exec('ALTER TABLE variants ADD COLUMN in_stock INTEGER NOT NULL DEFAULT 1');
+
   const q = {};
   const prep = (sql) => (q[sql] ??= db.prepare(sql));
   const api = {
@@ -108,7 +112,7 @@ const hydrate = (db, p, onlyActive) => p && {
   ...p,
   bullets: JSON.parse(p.bullets),
   images: JSON.parse(p.images),
-  variants: db.all(`SELECT * FROM variants WHERE product_id = ? ${onlyActive ? 'AND active = 1' : ''} ORDER BY id`, p.id),
+  variants: db.all(`SELECT * FROM variants WHERE product_id = ? ${onlyActive ? 'AND active = 1 AND in_stock = 1' : ''} ORDER BY id`, p.id),
 };
 
 export const listProducts = (db) =>

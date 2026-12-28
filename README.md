@@ -32,14 +32,18 @@ Open http://localhost:3000. The admin is at `/admin`; if you did not set `ADMIN_
 4. **Business details.** Set `BUSINESS_NAME`, `BUSINESS_ADDRESS` and `SUPPORT_EMAIL`. Read the policy pages (text is in `src/views.js`) and change anything that is not true for you.
 5. **Host it.** Any host that runs Docker and has a persistent disk mounted at `/data` works. `render.yaml` sets this up on Render. The store picks up its Render address by itself; on another host, or once you have your own domain, set `BASE_URL` to the https address. Run one copy only, because the database is a single file.
 6. **Stripe webhook.** In Stripe, add an event destination with **Snapshot** payloads (not Thin) and the endpoint `https://YOUR-ADDRESS/webhooks/stripe` with the events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired` and `charge.refunded`. Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
-7. **Test.** Buy something with card `4242 4242 4242 4242`. Check the order in the admin, then send it to CJ. That creates a real, unpaid order there, which you can delete.
-8. **Open.** Switch to the live Stripe key and the live webhook secret, and delete the sample products. Buy one item yourself with a real card, then refund it.
+7. **Test.** Buy something with card `4242 4242 4242 4242`. Check the order in the admin. Set `CJ_SANDBOX=1`, send the order to CJ, confirm it looks right there, then set it back to `0`.
+8. **Open.** Switch to the live Stripe key and the live webhook secret, and delete any previews left in Products. Buy one item yourself with a real card, then refund it.
+
+## Products
+
+`npm run seed`, or **Products > Add starter products**, adds seven real CJ listings from `src/catalog.js` as previews. Their pictures are illustrations and their shipping costs are guesses, so a live Stripe key cannot sell them. With `CJ_API_KEY` set, **Get live data for previews** replaces the options, photos, cost, stock and shipping with CJ's own. Each becomes a draft for you to check, price and put live.
 
 ## Each day
 
 - **Orders > Send to CJ** places the supplier order. By default it is created unpaid, and you pay in CJ. `CJ_PAY_FROM_BALANCE=1` pays it from your CJ balance, and `AUTO_FULFILL=1` sends orders without a click. Leave both off until several orders have gone right.
 - Tracking numbers are fetched from CJ hourly and emailed to the customer. You can also enter one by hand.
-- Supplier costs refresh daily. Your prices don't change by themselves, so check the profit column on **Products**.
+- Supplier costs and stock refresh daily, and sold-out options are hidden. Your prices don't change by themselves, so check the profit column on **Products**.
 - `/feed.xml` is a product feed for Google Merchant Center.
 - Back up the `/data` folder.
 

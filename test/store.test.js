@@ -150,18 +150,50 @@ test('CJ client: reuses its token, reads products, picks the cheapest route', as
   const db = openDb(':memory:'), seen = [];
   const reply = (path) => ({
     '/authentication/getAccessToken': { accessToken: 'tok', accessTokenExpiryDate: new Date(Date.now() + 9e8).toISOString() },
-    '/product/query': { pid: 'P1', productNameEn: 'Tray', productImage: '["https://a/1.jpg"]', description: '<p>Steel&nbsp;tray</p>', variants: [{ vid: 'V1', variantKey: 'White', variantSellPrice: '3.10-5.25' }] },
-    '/logistic/freightCalculate': [{ logisticName: 'Fast', logisticPrice: 9 }, { logisticName: 'Slow', logisticPrice: 4 }],
+    // Shapes copied from CJ's API documentation, read 2026-12-28.
+    '/product/query': { pid: 'P1', productNameEn: 'Tray', status: '3', bigImage: 'https://a/1.jpg', productImageSet: ['https://a/1.jpg', 'https://a/2.jpg'], description: '<p>Steel&nbsp;tray</p>', variants: [{ vid: 'V1', variantKey: 'White', variantSellPrice: 5.25, inventories: [{ countryCode: 'CN', totalInventory: 12 }, { countryCode: 'US', totalInventory: 3 }] }] },
+    '/product/listV2': { content: [{ productList: [{ id: 'P1', nameEn: 'Tray', bigImage: 'https://a/1.jpg', sellPrice: '11.85' }] }] },
+    '/logistic/freightCalculate': [{ logisticName: 'Taxed', logisticPrice: 3, totalPostageFee: 8 }, { logisticName: 'Slow', logisticPrice: 4 }],
     '/shopping/order/createOrderV2': { orderId: 'CJ9' },
   })[path];
   const cj = createCj(loadConfig({ CJ_API_KEY: 'k' }), db, async (url, opts) => {
     const path = url.pathname.replace('/api2.0/v1', ''); seen.push([path, opts.body && JSON.parse(opts.body)]);
     return Response.json({ code: 200, result: true, data: reply(path) });
   });
+  assert.deepEqual(await cj.search('tray'), [{ pid: 'P1', title: 'Tray', image: 'https://a/1.jpg', cost: 1185 }]);
   const p = await cj.product('P1');
-  assert.deepEqual([p.text, p.images, p.variants], ['Steel tray', ['https://a/1.jpg'], [{ supplier_vid: 'V1', name: 'White', cost: 525 }]]);
+  assert.deepEqual([p.text, p.images, p.variants], ['Steel tray', ['https://a/1.jpg', 'https://a/2.jpg'], [{ supplier_vid: 'V1', name: 'White', cost: 525, stock: 15 }]]);
   assert.deepEqual(await cj.createOrder({ number: 'T1', name: 'Ann', address: JSON.stringify(addr) }, [{ supplier_vid: 'V1', qty: 2 }]), { id: 'CJ9', carrier: 'Slow' });
   const body = seen.at(-1)[1];
   assert.equal(body.logisticName, 'Slow'); assert.equal(body.payType, 3); assert.equal(body.shippingCountry, 'United States');
   assert.equal(seen.filter(([x]) => x.includes('getAccessToken')).length, 1);
+});
+
+test('previews become sellable drafts with live data; sold-out options cannot be bought', async (t) => {
+  let stock = 5;
+  const product = async () => ({ onSale: true, title: 'Real', text: 'Real text', images: ['https://cf.cjdropshipping.com/a.jpg'], variants: [{ supplier_vid: 'R1', name: 'White', cost: 160, stock }] });
+  const s = await start(t, { sample: true, cj: { product, freight: async () => [{ name: 'CJPacket', cost: 420 }] } });
+  assert.match(await s.orders.refreshProduct(1), /Live data/);
+  const p = s.db.get('SELECT * FROM products WHERE id = 1'), v = s.db.get('SELECT * FROM variants WHERE product_id = 1');
+  assert.deepEqual([p.sample, p.active, p.ship_cost, JSON.parse(p.images)[0]], [0, 0, 420, 'https://cf.cjdropshipping.com/a.jpg']);
+  assert.deepEqual([v.supplier_vid, v.cost, v.price], ['R1', 160, 1699]);
+  s.db.run('UPDATE products SET active = 1'); s.db.run('UPDATE variants SET price = 1500');
+  const buy = () => s.post('/api/checkout', { items: [{ variant_id: v.id, qty: 1 }] });
+  assert.equal((await buy()).status, 200);
+  stock = 0; await s.orders.refreshProduct(1);
+  assert.equal((await buy()).status, 400);
+  stock = 9; await s.orders.refreshProduct(1);
+  assert.equal((await buy()).status, 200);
+  assert.equal(s.db.get('SELECT price FROM variants').price, 1500);
+});
+
+test('starter products load once and unpriced ones stay hidden', async (t) => {
+  const s = await start(t);
+  const cookie = await s.login();
+  await s.post('/admin/starters', {}, { cookie }); await s.post('/admin/starters', {}, { cookie });
+  assert.equal(s.db.get('SELECT COUNT(*) n FROM products WHERE sample = 1').n, 7);
+  const home = await (await fetch(s.url)).text();
+  assert.ok(home.includes('Folding Laptop Riser') && !home.includes('Desktop Cable Holder'));
+  assert.ok((await (await fetch(`${s.url}/p/folding-laptop-riser`)).text()).includes('not on sale yet'));
+  assert.ok(!(await (await fetch(`${s.url}/feed.xml`)).text()).includes('Folding Laptop Riser'));
 });

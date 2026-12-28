@@ -13,7 +13,7 @@ export function priceCart(cfg, db, raw) {
   const items = [];
   for (const [id, qty] of wanted) {
     const v = db.get(`SELECT v.*, p.title, p.slug, p.images, p.ship_cost, p.sample FROM variants v JOIN products p ON p.id = v.product_id
-                      WHERE v.id = ? AND v.active = 1 AND p.active = 1`, id);
+                      WHERE v.id = ? AND v.active = 1 AND v.in_stock = 1 AND p.active = 1`, id);
     if (v) items.push({ variant_id: v.id, product_id: v.product_id, title: v.title, slug: v.slug, image: JSON.parse(v.images)[0] ?? '', variant: v.name, supplier_vid: v.supplier_vid, qty, price: v.price, cost: v.cost, ship_cost: v.ship_cost, sample: v.sample });
   }
   const subtotal = items.reduce((s, i) => s + i.price * i.qty, 0);
@@ -21,6 +21,8 @@ export function priceCart(cfg, db, raw) {
   return { items, subtotal, shipping, total: subtotal + shipping };
 }
 
+// Starting price: about 3x landed cost, never less than $8 over it, ending in .99
+export const suggestPrice = (cost, ship) => Math.ceil(Math.max((cost + ship) * 2.8, cost + ship + 800) / 100) * 100 - 1;
 export const PAID = `('paid','submitting','ordered','shipped')`;
 export const estFee = (total) => (total > 0 ? Math.round(total * 0.029) + 30 : 0);
 export const profit = (o) => o.total - o.tax - o.refunded - o.supplier_cost - estFee(o.total);
@@ -48,7 +50,7 @@ export function createOrders({ cfg, db, stripe, cj, mail, log = console }) {
   async function checkout(raw) {
     const cart = priceCart(cfg, db, raw);
     if (!cart.items.length) throw new UserError('Your cart is empty, or its items are no longer available.');
-    if (cfg.stripeLive && cart.items.some((i) => i.sample)) throw new UserError('This is a sample product and is not for sale.');
+    if (cfg.stripeLive && cart.items.some((i) => i.sample)) throw new UserError('This product is a preview and is not on sale yet.');
     if (!stripe && !cfg.demoCheckout) throw new UserError('Checkout is not open yet. Please come back soon.');
     db.count('checkout');
     const order = createPending(cart);
@@ -181,23 +183,54 @@ export function createOrders({ cfg, db, stripe, cj, mail, log = console }) {
     if (!cj) return;
     for (const o of db.all(`SELECT * FROM orders WHERE status='ordered' AND supplier_order IS NOT NULL`)) {
       try { const t = await cj.tracking(o.supplier_order); if (t.number) ship(o.id, t.number, t.carrier); } catch (err) { log.error(`Tracking ${o.number}:`, err.message); }
-      await new Promise((r) => setTimeout(r, 1200)); // stay under CJ's rate limit
+      await pause();
     }
   }
 
-  async function syncCosts() {
-    if (!cj) return;
-    for (const p of db.all('SELECT id, supplier_pid, title FROM products WHERE active=1 AND supplier_pid IS NOT NULL')) {
-      try {
-        const live = new Map((await cj.product(p.supplier_pid)).variants.map((v) => [v.supplier_vid, v.cost]));
-        if (live.size) for (const v of db.all('SELECT * FROM variants WHERE product_id=? AND supplier_vid IS NOT NULL', p.id)) {
-          if (!live.has(v.supplier_vid)) db.run('UPDATE variants SET active=0 WHERE id=?', v.id); // no longer sold
-          else if (live.get(v.supplier_vid) > 0) db.run('UPDATE variants SET cost=? WHERE id=?', live.get(v.supplier_vid), v.id);
-        }
-      } catch (err) { log.error(`Cost sync ${p.title}:`, err.message); }
-      await new Promise((r) => setTimeout(r, 1200));
+  const pause = () => new Promise((r) => setTimeout(r, 1200)); // stay under CJ's rate limit
+
+  // Turns a preview into a sellable draft with CJ's real options, photos, stock, cost and shipping.
+  // For products already on sale it refreshes cost and stock and leaves the owner's prices alone.
+  async function refreshProduct(id) {
+    const p = db.get('SELECT * FROM products WHERE id = ?', id);
+    if (!cj) throw new UserError('Set CJ_API_KEY first.');
+    if (!p?.supplier_pid) throw new UserError('This product is not linked to CJ.');
+    let live;
+    try { live = await cj.product(p.supplier_pid); } catch (err) { throw new UserError(err.message); }
+    if (!live.onSale || !live.variants.length) {
+      db.run('UPDATE products SET active = 0 WHERE id = ?', id);
+      throw new UserError('CJ no longer sells this product, so it is now a draft.');
     }
+    const stocked = (v) => (v.stock === null || v.stock > 0 ? 1 : 0);
+    if (p.sample) {
+      let ship;
+      try { ship = (await cj.freight([{ supplier_vid: live.variants[0].supplier_vid, qty: 1 }], cfg.shipCountries[0]))[0]?.cost; } catch (err) { throw new UserError(err.message); }
+      if (!ship) throw new UserError(`CJ has no shipping price to ${cfg.shipCountries[0]} for this product.`);
+      db.tx(() => {
+        db.run('DELETE FROM variants WHERE product_id = ?', id);
+        for (const v of live.variants) db.run('INSERT INTO variants (product_id,name,supplier_vid,cost,price,in_stock) VALUES (?,?,?,?,?,?)', id, v.name, v.supplier_vid, v.cost, suggestPrice(v.cost, ship), stocked(v));
+        db.run('UPDATE products SET sample=0, active=0, ship_cost=?, images=?, supplier_title=?, supplier_text=? WHERE id=?', ship, live.images.length ? JSON.stringify(live.images) : p.images, live.title, live.text, id);
+      });
+      return 'Live data added. Check the listing against the supplier text, set your prices, then put it live.';
+    }
+    const byVid = new Map(live.variants.map((v) => [v.supplier_vid, v]));
+    for (const v of db.all('SELECT * FROM variants WHERE product_id=? AND supplier_vid IS NOT NULL', id)) {
+      const now = byVid.get(v.supplier_vid);
+      db.run('UPDATE variants SET cost=?, in_stock=? WHERE id=?', now?.cost || v.cost, now ? stocked(now) : 0, v.id);
+    }
+    return 'Cost and stock are up to date.';
   }
 
-  return { checkout, handleEvent, reconcile, fulfill, ship, refund, syncTracking, syncCosts, itemsOf, byId };
+  async function refreshMany(where) {
+    const failed = [];
+    const rows = db.all(`SELECT id, title FROM products WHERE supplier_pid IS NOT NULL AND ${where}`);
+    for (const p of rows) {
+      try { await refreshProduct(p.id); } catch (err) { failed.push(p.title); log.error(`CJ refresh ${p.title}:`, err.message); }
+      await pause();
+    }
+    return { done: rows.length - failed.length, failed };
+  }
+  const syncCosts = async () => { if (cj) await refreshMany('active = 1 AND sample = 0'); };
+
+  return { checkout, handleEvent, reconcile, fulfill, ship, refund, syncTracking, syncCosts, refreshProduct, refreshMany, itemsOf, byId };
 }

@@ -2,9 +2,10 @@ import express from 'express';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createViews, esc } from './views.js';
-import { createOrders, priceCart, profit, estFee, UserError, PAID } from './orders.js';
+import { createOrders, priceCart, profit, estFee, suggestPrice, UserError, PAID } from './orders.js';
 import { AiError } from './ai.js';
 import { listProducts, listAllProducts, productBySlug, productById, insertProduct } from './db.js';
+import { seed } from './seed.js';
 
 const dir = (p) => fileURLToPath(new URL(p, import.meta.url));
 
@@ -19,8 +20,6 @@ function limiter(max, windowMs) {
   };
 }
 const toCents = (v) => { const n = Math.round(Number(v) * 100); return Number.isFinite(n) && n > 0 ? n : 0; };
-// Starting price: about 3x landed cost, never less than $8 over it, ending in .99
-export const suggestPrice = (cost, ship) => Math.ceil(Math.max((cost + ship) * 2.8, cost + ship + 800) / 100) * 100 - 1;
 const str = (v, max = 500) => String(v ?? '').trim().slice(0, max);
 
 export function createApp({ cfg, db, stripe = null, cj = null, ai = null, mail = () => {}, log = console }) {
@@ -160,7 +159,7 @@ export function createApp({ cfg, db, stripe = null, cj = null, ai = null, mail =
     const n = Object.fromEntries(db.all(`SELECT metric, SUM(n) n FROM daily WHERE day > date('now', '-30 days') GROUP BY metric`).map((r) => [r.metric, r.n]));
     const live = listProducts(db);
     const checks = [
-      { name: 'Real products.', ok: live.length > 0 && live.every((p) => !p.sample), how: 'Add products from a supplier and delete the samples.' },
+      { name: 'Real products.', ok: live.length > 0 && live.every((p) => !p.sample), how: 'Get live CJ data for the previews, or import your own products, then delete any previews left.' },
       { name: 'Stripe.', ok: !!stripe && !!cfg.stripeWebhookSecret, how: 'Set STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET.' },
       { name: 'Live payments.', ok: cfg.stripeLive, how: 'Swap the Stripe test key for the live one once a test order works.' },
       { name: 'Supplier.', ok: !!cj, how: 'Set CJ_API_KEY, or plan to place supplier orders by hand.' },
@@ -211,6 +210,16 @@ export function createApp({ cfg, db, stripe = null, cj = null, ai = null, mail =
     if (!title) return go(res, '/admin/products/new', 'Enter a title.');
     const id = insertProduct(db, { title, supplier_title: title, supplier_text: str(b.supplier_text, 8000), description: str(b.supplier_text, 8000), ship_cost: ship, variants: [{ name: 'Standard', cost, price: suggestPrice(cost, ship) }] });
     go(res, `/admin/products/${id}`, 'Draft created with a suggested price.');
+  });
+  admin.post('/starters', (req, res) => { const n = seed(db); go(res, '/admin/products', n ? `${n} real CJ products added as previews. Get live data before selling them.` : 'The starter products are already here.'); });
+  admin.post('/refresh', async (req, res) => {
+    if (!cj) return go(res, '/admin/products', 'Set CJ_API_KEY first.');
+    const r = await orders.refreshMany('sample = 1');
+    go(res, '/admin/products', `${r.done} products now have live CJ data and are drafts to review.${r.failed.length ? ` These failed: ${r.failed.join(', ')}.` : ''}`);
+  });
+  admin.post('/products/:id/refresh', async (req, res) => {
+    const id = Number(req.params.id) || 0;
+    try { go(res, `/admin/products/${id}`, await orders.refreshProduct(id)); } catch (err) { if (!(err instanceof UserError)) throw err; go(res, `/admin/products/${id}`, err.message); }
   });
   admin.get('/products/:id', (req, res, next) => { const p = productById(db, Number(req.params.id) || 0); p ? res.send(views.admin.product(p, flash(req))) : next(); });
   admin.post('/products/:id', (req, res, next) => {

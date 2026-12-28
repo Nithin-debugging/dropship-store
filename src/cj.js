@@ -54,12 +54,13 @@ export function createCj(cfg, db, fetchFn = fetch) {
   }
   const call = async (method, path, opts) => send(method, path, { ...opts, token: await token() });
 
+  // totalPostageFee includes import taxes and customs fees where CJ charges them.
   async function freight(items, country) {
     const options = await call('POST', '/logistic/freightCalculate', {
       body: { startCountryCode: cfg.cjFrom, endCountryCode: country, products: items.map((i) => ({ vid: i.supplier_vid, quantity: i.qty })) },
     });
     return (options ?? [])
-      .map((o) => ({ name: o.logisticName, cost: cents(o.logisticPrice), days: o.logisticAging }))
+      .map((o) => ({ name: o.logisticName, cost: Math.max(cents(o.totalPostageFee), cents(o.logisticPrice)), days: o.logisticAging }))
       .filter((o) => o.name).sort((a, b) => a.cost - b.cost);
   }
 
@@ -84,12 +85,14 @@ export function createCj(cfg, db, fetchFn = fetch) {
       return {
         supplier_pid: String(d.pid ?? pid),
         title,
+        onSale: d.status === undefined || String(d.status) === '3',
         text: htmlToText(d.description).slice(0, 8000),
-        images: [...new Set([...imageList(d.productImageSet), ...imageList(d.productImage)])].filter((u) => /^https:/.test(u)).slice(0, 8),
+        images: [...new Set([...imageList(d.productImageSet), ...imageList(d.bigImage), ...imageList(d.productImage)])].filter((u) => /^https:/.test(u)).slice(0, 8),
         variants: (d.variants ?? []).map((v) => ({
           supplier_vid: String(v.vid),
           name: v.variantKey || String(v.variantNameEn || 'Standard').replace(title, '').trim() || 'Standard',
           cost: cents(v.variantSellPrice),
+          stock: Array.isArray(v.inventories) ? v.inventories.reduce((s, i) => s + (Number(i.totalInventory) || 0), 0) : null,
         })),
       };
     },
@@ -101,7 +104,7 @@ export function createCj(cfg, db, fetchFn = fetch) {
       const countryName = new Intl.DisplayNames(['en'], { type: 'region' }).of(a.country);
       const d = await call('POST', '/shopping/order/createOrderV2', {
         body: {
-          orderNumber: order.number, // CJ rejects repeats, which blocks double shipments
+          orderNumber: order.number, // sending the same number again returns the first order, so a retry is safe
           shippingCustomerName: order.name,
           shippingAddress: a.line1,
           shippingAddress2: a.line2 || '',
@@ -115,11 +118,13 @@ export function createCj(cfg, db, fetchFn = fetch) {
           fromCountryCode: cfg.cjFrom,
           logisticName: route.name,
           payType: cfg.cjPayFromBalance ? 2 : 3,
+          ...(cfg.cjSandbox && { isSandbox: 1 }),
           products: items.map((i) => ({ vid: i.supplier_vid, quantity: i.qty })),
         },
       });
       const id = typeof d === 'string' ? d : d?.orderId;
       if (!id) throw new Error('CJ: order response had no order ID. Check your CJ account before retrying.');
+      if (d?.logisticsMiss === true) throw new Error(`CJ made order ${id} without a shipping method. Choose one in your CJ account.`);
       return { id: String(id), carrier: route.name };
     },
 

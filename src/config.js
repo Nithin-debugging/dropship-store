@@ -23,6 +23,7 @@ export function loadConfig(env = e) {
     cjFrom: env.CJ_FROM_COUNTRY || 'CN',
     autoFulfill: env.AUTO_FULFILL === '1',
     cjPayFromBalance: env.CJ_PAY_FROM_BALANCE === '1',
+    cjSandbox: env.CJ_SANDBOX === '1',
     currency: (env.CURRENCY || 'usd').toLowerCase(),
     shipCountries: (env.SHIP_COUNTRIES || 'US').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
     shippingFee: int(env.SHIPPING_FEE_CENTS, 495),

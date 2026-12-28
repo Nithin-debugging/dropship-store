@@ -30,8 +30,8 @@ Open http://localhost:3000. The admin is at `/admin`; if you did not set `ADMIN_
 2. **CJ Dropshipping.** Create an account, generate an API key, and set `CJ_API_KEY`.
 3. **AI.** Create a key at platform.claude.com, set `ANTHROPIC_API_KEY`, and set a monthly spend limit there. The default model, Claude Opus 5.6, needs 30-day data retention on your account.
 4. **Business details.** Set `BUSINESS_NAME`, `BUSINESS_ADDRESS` and `SUPPORT_EMAIL`. Read the policy pages (text is in `src/views.js`) and change anything that is not true for you.
-5. **Host it.** Any host that runs Docker and has a persistent disk mounted at `/data` works. `render.yaml` sets this up on Render. Set `BASE_URL` to the https address. Run one copy only, because the database is a single file.
-6. **Stripe webhook.** In Stripe, add the endpoint `https://YOUR-ADDRESS/webhooks/stripe` with the events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired` and `charge.refunded`. Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
+5. **Host it.** Any host that runs Docker and has a persistent disk mounted at `/data` works. `render.yaml` sets this up on Render. The store picks up its Render address by itself; on another host, or once you have your own domain, set `BASE_URL` to the https address. Run one copy only, because the database is a single file.
+6. **Stripe webhook.** In Stripe, add an event destination with **Snapshot** payloads (not Thin) and the endpoint `https://YOUR-ADDRESS/webhooks/stripe` with the events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired` and `charge.refunded`. Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
 7. **Test.** Buy something with card `4242 4242 4242 4242`. Check the order in the admin, then send it to CJ. That creates a real, unpaid order there, which you can delete.
 8. **Open.** Switch to the live Stripe key and the live webhook secret, and delete the sample products. Buy one item yourself with a real card, then refund it.
 

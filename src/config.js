@@ -8,7 +8,7 @@ export function loadConfig(env = e) {
     headline: env.STORE_HEADLINE || 'Clear the desk. Keep the good stuff.',
     intro: env.STORE_INTRO || 'Simple things that hold, hide and light what you work with.',
     port: int(env.PORT, 3000),
-    baseUrl: (env.BASE_URL || `http://localhost:${int(env.PORT, 3000)}`).replace(/\/+$/, ''),
+    baseUrl: (env.BASE_URL || env.RENDER_EXTERNAL_URL || `http://localhost:${int(env.PORT, 3000)}`).replace(/\/+$/, ''),
     adminPassword: env.ADMIN_PASSWORD || '',
     businessName: env.BUSINESS_NAME || '',
     businessAddress: env.BUSINESS_ADDRESS || '',

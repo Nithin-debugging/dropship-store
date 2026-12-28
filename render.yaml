@@ -1,0 +1,22 @@
+# Render blueprint. The database is a file, so the service needs a disk (a paid plan).
+services:
+  - type: web
+    name: dropship-store
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    disk: { name: data, mountPath: /data, sizeGB: 1 }
+    envVars:
+      - { key: PORT, value: "3000" }
+      - { key: TRUST_PROXY, value: "1" }
+      - { key: BASE_URL, sync: false }
+      - { key: ADMIN_PASSWORD, sync: false }
+      - { key: STRIPE_SECRET_KEY, sync: false }
+      - { key: STRIPE_WEBHOOK_SECRET, sync: false }
+      - { key: ANTHROPIC_API_KEY, sync: false }
+      - { key: CJ_API_KEY, sync: false }
+      - { key: BUSINESS_NAME, sync: false }
+      - { key: BUSINESS_ADDRESS, sync: false }
+      - { key: SUPPORT_EMAIL, sync: false }
+      - { key: SMTP_URL, sync: false }
+      - { key: MAIL_FROM, sync: false }
